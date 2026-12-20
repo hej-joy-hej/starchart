@@ -12,19 +12,10 @@
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box}
 html,body{height:100%}
-body{margin:0;background:var(--bg);color:var(--soft);font:600 13px/1 system-ui,sans-serif}
-main{overflow:auto;display:flex;touch-action:pan-x pan-y}
-#chart{margin:auto;flex:none;padding:12px 10px 0 0}
-.r{display:flex;height:var(--h);padding:0;border:0;background:none;font:inherit;color:inherit;cursor:pointer;touch-action:pan-x pan-y;position:relative}
-.r b{position:sticky;left:0;z-index:2;width:32px;padding-right:7px;background:var(--bg);display:flex;align-items:center;justify-content:flex-end;font-weight:600}.r b:not(:empty){z-index:3}
-.c{position:relative;width:calc(90*var(--w));height:100%}
-.c canvas{display:block;width:100%;height:100%;image-rendering:pixelated}
-.c::after{content:"";position:absolute;inset:0;background:linear-gradient(#0000 calc(100% - 1px),#0005 0),repeating-linear-gradient(90deg,#000 0 var(--t),#0000 var(--t) calc(5*var(--w) - var(--t)),#000 calc(5*var(--w) - var(--t)) calc(5*var(--w))),repeating-linear-gradient(90deg,var(--thin) 0 1px,#0000 1px var(--w))}
-.five .c::before{content:"";position:absolute;z-index:1;inset:0 0 auto;height:1px;background:#000}
-.done canvas{filter:grayscale(1);opacity:.22}.done .c::after{opacity:.35}.done b{color:color-mix(in srgb,var(--soft) 55%,var(--bg))}
-.now{height:max(22px,var(--h));z-index:4}.now .c{box-shadow:0 0 0 3px #ff5a1f}.now b{font-size:16px;font-weight:800;color:var(--hot)}
-.r:focus{outline:none}.r:focus-visible b{outline:2px solid var(--hot)}
-#nums{display:flex;position:sticky;bottom:0;z-index:5;height:24px;background:var(--bg)}#nums i{position:sticky;left:0;z-index:1;width:26px;margin-right:6px;flex:none;background:var(--bg)}#nums span{width:var(--w);flex:none;display:flex;align-items:center;justify-content:center;white-space:nowrap}
+body{margin:0;overflow:hidden;overscroll-behavior:none;background:var(--bg);color:var(--soft);font:600 13px/1 system-ui,sans-serif}
+main{position:relative;overflow:hidden}
+#cv{position:absolute;inset:0;width:100%;height:100%;display:block;color:var(--soft);background-color:var(--bg);outline:0 solid var(--hot);touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}
+#live{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 body{display:flex;flex-direction:column}main{flex:1;min-height:0}
 nav{display:flex;justify-content:center;gap:12px;padding:8px}
 nav button{width:64px;height:48px;border:1px solid currentColor;border-radius:10px;background:none;color:inherit;font:600 22px/1 system-ui,sans-serif;cursor:pointer;touch-action:manipulation}
@@ -32,7 +23,7 @@ nav button{width:64px;height:48px;border:1px solid currentColor;border-radius:10
 body{padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
 @media(pointer:fine) and (max-width:700px){nav{gap:6px;padding:6px}nav button{width:44px;height:32px;font-size:17px}#out{margin-left:10px}}
 </style></head><body>
-<main id="view" aria-label="Star colourwork chart, tap a row to mark it as current"><div id="chart"></div></main>
+<main id="view"><canvas id="cv" role="img" aria-label="Star colourwork chart. Tap a row to mark it as current."></canvas><div id="live" role="status"></div></main>
 <nav><button id="down" aria-label="Down one row">↓</button><button id="up" aria-label="Up one row">↑</button><button id="out" aria-label="Zoom out">−</button><button id="in" aria-label="Zoom in">+</button></nav>
 <script>
 {
@@ -99,83 +90,166 @@ const GRID=[
 '.............................................',
 '.............................................'];
 const N=60,R=90,RGB={'.':'#0047ab','#':'#c9b8f0',o:'#ffffff'},LS='star-chart-v1';
-const view=document.getElementById('view'),chart=document.getElementById('chart'),up=document.getElementById('up'),down=document.getElementById('down'),rows={};
+const view=document.getElementById('view'),cv=document.getElementById('cv'),up=document.getElementById('up'),down=document.getElementById('down');
 // pos = current row, at = time of last change; saved in this browser
 let s={pos:1,at:0};
 try{const o=JSON.parse(localStorage.getItem(LS)||'{}').s;if(o)s={pos:o.pos,at:o.at}}catch{}
 const keep=()=>{try{localStorage.setItem(LS,JSON.stringify({s}))}catch{}};
 
-for(let r=N;r>=1;r--){
-  const b=document.createElement('button'),n=document.createElement('b'),c=document.createElement('div'),k=document.createElement('canvas');
-  b.dataset.r=r;b.setAttribute('aria-label','Row '+r);c.className='c';k.width=R;k.height=1;
-  const x=k.getContext('2d');[...GRID[N-r].repeat(2)].forEach((q,i)=>{x.fillStyle=RGB[q];x.fillRect(i,0,1,1)});
-  c.append(k);b.append(n,c);rows[r]=b;chart.append(b);
-}
-const nums=document.createElement('div');nums.id='nums';nums.append(document.createElement('i'));
-for(let i=R;i>0;i--)nums.append(document.createElement('span'));
-chart.append(nums);
-
-// zoom multiplies the starting size and is remembered on this device only
-let zoom=1,w=12,h=14;const ZK='star-chart-zoom',zin=document.getElementById('in'),zout=document.getElementById('out');
+// The chart is drawn on one canvas, so zooming and dragging never fight with the browser's own scrolling.
+// Positions: u = stitches from the left (0-90), v = rows from the top (0-60). ox, oy = how far the chart is scrolled, in pixels.
+const PAD=12,GUT=32,FOOT=24,ctx=cv.getContext('2d'),calm=matchMedia('(prefers-reduced-motion:reduce)');
+const art=f=>{const k=document.createElement('canvas');k.width=R;k.height=N;const x=k.getContext('2d');
+  GRID.forEach((l,j)=>[...l.repeat(2)].forEach((q,i)=>{x.fillStyle=f[q];x.fillRect(i,j,1,1)}));return k};
+const full=art(RGB),grey=art({'.':'#3f3f3f','#':'#c0c0c0',o:'#ffffff'});
+let W=0,H=0,ox=0,oy=0,zoom=1,w=12,h=14,w0=12,h0=14,lo=1,hi=4,started=false,frame=0,anim=0;
+const ZK='star-chart-zoom',zin=document.getElementById('in'),zout=document.getElementById('out'),live=document.getElementById('live');
 try{zoom=+localStorage.getItem(ZK)||1}catch{}
-function size(){
-  // Start: fit the width on a computer; on a phone keep stitches readable and scroll sideways
-  const phone=view.clientWidth<600,fit=(view.clientWidth-44)/R,w0=phone?12:Math.min(20,fit),h0=phone?14:Math.max(10,w0*.71);
-  const lo=Math.min(1,fit/w0),hi=48/w0,c=chart.style;
-  zoom=Math.min(hi,Math.max(lo,zoom));w=w0*zoom;h=h0*zoom;
-  c.setProperty('--w',w+'px');c.setProperty('--h',h+'px');c.setProperty('--t',Math.min(4,Math.max(.75,w*.14))+'px');c.setProperty('--thin',w<5?'#0000':'#0004');
-  [...nums.children].slice(1).forEach((e,i)=>{const n=R-i;e.textContent=n%5?'':n});
-  nums.style.fontSize=w<5?'11px':'';
-  zout.disabled=zoom<=lo*1.001;zin.disabled=zoom>=hi*.999;
+const clamp=(x,a,b)=>Math.min(b,Math.max(a,x));
+const extra=()=>Math.max(22,h)-h,at=()=>N-s.pos;               // the current row is drawn at least 22px tall
+const yOf=v=>PAD+v*h+extra()*clamp(v-at(),0,1);
+const vOf=y=>{y-=PAD;const a=at()*h,t=h+extra();return y<a?y/h:y<a+t?at()+(y-a)/t:(y-extra())/h};
+const areaW=()=>W-GUT,areaH=()=>H-FOOT,chartW=()=>R*w+10,chartH=()=>yOf(N)+4;
+function bound(){
+  // A chart larger than the screen can't be dragged past its edges; a smaller one stays fully on screen
+  const a=chartW()-areaW(),b=chartH()-areaH();
+  return[clamp(ox,Math.min(0,a),Math.max(0,a)),clamp(oy,Math.min(0,b),Math.max(0,b))];
 }
-// Zoom while keeping the stitch at screen point (x,y) in place
-function zoomTo(z,x,y){
-  const at=()=>chart.firstChild.lastChild.getBoundingClientRect(),g=at(),fx=(x-g.left)/g.width;
-  let row=null,fy=0;
-  for(let r=N;r>=1;r--){const q=rows[r].getBoundingClientRect();if(!row||y>=q.top){row=rows[r];fy=(y-q.top)/q.height}}
-  zoom=z;size();draw();
-  const n=at(),q=row.getBoundingClientRect();
-  view.scrollLeft+=n.left+fx*n.width-x;view.scrollTop+=q.top+fy*q.height-y;
-  try{localStorage.setItem(ZK,zoom)}catch{}
-}
-const step=k=>{const v=view.getBoundingClientRect(),q=rows[Math.min(s.pos,N)].getBoundingClientRect(),y=q.top+q.height/2;
-  zoomTo(zoom*k,v.left+v.width/2,y>v.top&&y<v.bottom-24?y:v.top+v.height/2)};
-zin.onclick=()=>step(1.3);zout.onclick=()=>step(1/1.3);
-// Trackpad pinch or Ctrl/Cmd + scroll
-view.addEventListener('wheel',e=>{if(!e.ctrlKey&&!e.metaKey)return;e.preventDefault();zoomTo(zoom*Math.exp(-Math.max(-25,Math.min(25,e.deltaY))*.01),e.clientX,e.clientY)},{passive:false});
-// Two-finger pinch on a touch screen
-let pinch=null;
-const span=t=>({d:Math.hypot(t[0].clientX-t[1].clientX,t[0].clientY-t[1].clientY),x:(t[0].clientX+t[1].clientX)/2,y:(t[0].clientY+t[1].clientY)/2});
-view.addEventListener('touchstart',e=>{if(e.touches.length===2){e.preventDefault();pinch={d:span(e.touches).d,z:zoom}}},{passive:false});
-view.addEventListener('touchmove',e=>{if(pinch&&e.touches.length===2){e.preventDefault();const p=span(e.touches);zoomTo(pinch.z*p.d/pinch.d,p.x,p.y)}},{passive:false});
-for(const n of['touchend','touchcancel'])view.addEventListener(n,e=>{if(e.touches.length<2)pinch=null});
-// Safari on a Mac reports trackpad pinches as gesture events
-let gz=1;
-view.addEventListener('gesturestart',e=>{e.preventDefault();gz=zoom});
-view.addEventListener('gesturechange',e=>{e.preventDefault();if(!pinch)zoomTo(gz*e.scale,e.clientX,e.clientY)});
-function draw(){
-  for(let r=1;r<=N;r++){
-    const now=r===s.pos,e=rows[r];
-    e.className='r'+(now?' now':r<s.pos?' done':'')+(r%5===0?' five':'');e.setAttribute('aria-pressed',now);
-    e.firstChild.textContent=now||(r%5===0&&Math.abs(r-s.pos)*h+(Math.max(22,h)-h)/2>=15)?r:'';
+function setZoom(z){zoom=clamp(z,lo,hi);w=w0*zoom;h=h0*zoom}
+// Put chart point (u,v) at screen point (x,y)
+const place=(u,v,x,y)=>{ox=GUT+u*w-x;oy=yOf(v)-y};
+const under=(x,y)=>[(x-GUT+ox)/w,vOf(y+oy)];
+function draw(){if(!frame)frame=requestAnimationFrame(paint)}
+function paint(){
+  frame=0;if(!W)return;
+  const d=cv.width/W,css=getComputedStyle(cv),bg=css.backgroundColor,soft=css.color,hot=css.outlineColor;
+  const gx=GUT-ox,gy=yOf(0)-oy,k=at(),yn=yOf(k)-oy,yd=yOf(k+1)-oy,yb=yOf(N)-oy,gw=R*w,A=areaH();
+  ctx.setTransform(d,0,0,d,0,0);ctx.globalAlpha=1;ctx.fillStyle=bg;ctx.fillRect(0,0,W,H);
+  ctx.save();ctx.beginPath();ctx.rect(GUT-3,0,W,A);ctx.clip();ctx.imageSmoothingEnabled=false;
+  if(k>0)ctx.drawImage(full,0,0,R,k,gx,gy,gw,yn-gy);
+  if(k>=0)ctx.drawImage(full,0,k,R,1,gx,yn,gw,yd-yn);
+  if(k+1<N){ctx.globalAlpha=.22;ctx.drawImage(grey,0,k+1,R,N-k-1,gx,yd,gw,yb-yd)}
+  const lines=(a,b,alpha)=>{
+    if(b<=a)return;
+    for(let i=0;i<=R;i++){
+      const five=i%5===0,x=gx+i*w;if(x<GUT-4||x>W+4||(!five&&w<5))continue;
+      ctx.globalAlpha=five?alpha:alpha*.28;const t=five?clamp(w*.28,1.5,8):1;ctx.fillRect(x-t/2,a,t,b-a);
+    }
+    for(let j=0;j<=N;j++){
+      const y=yOf(j)-oy;if(y<a-.01||y>b+.01)continue;const five=j%5===0;if(!five&&h<5)continue;
+      ctx.globalAlpha=five?alpha:alpha*.33;ctx.fillRect(gx,y-.5,gw,1);
+    }
+  };
+  ctx.fillStyle='#000';lines(gy,yd,1);lines(yd,yb,.4);
+  ctx.globalAlpha=1;
+  if(k>=0){ctx.strokeStyle='#ff5a1f';ctx.lineWidth=3;ctx.strokeRect(gx-1.5,yn-1.5,gw+3,yd-yn+3)}
+  ctx.restore();
+  // Numbers stay at the left and bottom edges
+  const left=Math.max(GUT,gx);ctx.fillStyle=bg;ctx.fillRect(0,0,GUT-3,H);
+  ctx.textBaseline='middle';ctx.textAlign='right';
+  for(let r=5;r<=N;r+=5){
+    const y=(yOf(N-r)+yOf(N-r+1))/2-oy;
+    if(r===s.pos||y<7||y>A-5||Math.abs(y-(yn+yd)/2)<16)continue;
+    ctx.font='600 13px system-ui,sans-serif';ctx.fillStyle=soft;ctx.globalAlpha=r<s.pos?.55:1;ctx.fillText(r,left-7,y);
   }
-  up.disabled=s.pos>=N;down.disabled=s.pos<=1;
+  ctx.globalAlpha=1;
+  if(k>=0&&yd>6&&yn<A-6){ctx.font='800 16px system-ui,sans-serif';ctx.fillStyle=hot;ctx.fillText(s.pos,left-6,(yn+yd)/2)}
+  const foot=Math.min(A,yb)+12;ctx.textAlign='center';ctx.fillStyle=soft;ctx.font='600 '+(w<5?11:13)+'px system-ui,sans-serif';
+  for(let n=5;n<=R;n+=5){const x=gx+(R-n+.5)*w;if(x>GUT-2&&x<W-4)ctx.fillText(n,x,foot)}
+  zout.disabled=zoom<=lo*1.001;zin.disabled=zoom>=hi*.999;up.disabled=s.pos>=N;down.disabled=s.pos<=1;
+  const say=s.pos>N?'Chart finished':'Row '+s.pos;if(live.textContent!==say)live.textContent=say;
+}
+function size(){
+  // Start: fit the width on a computer; on a phone keep stitches readable and drag sideways
+  const b=view.getBoundingClientRect();if(!b.width||!b.height)return;
+  const keepAt=started?under(W/2,areaH()/2):null;
+  W=b.width;H=b.height;const d=Math.min(3,devicePixelRatio||1);cv.width=Math.round(W*d);cv.height=Math.round(H*d);
+  const phone=W<600,fit=(W-44)/R;w0=phone?12:Math.min(20,fit);h0=phone?14:Math.max(10,w0*.71);
+  lo=Math.min(1,fit/w0);hi=48/w0;setZoom(zoom);
+  if(keepAt)place(...keepAt,W/2,areaH()/2);
+  else{started=true;const a=chartW()-areaW(),c=chartH()-areaH();ox=a>0?a:a/2;oy=c>0?yOf(at())-areaH()*.55:c/2} // knitting starts at stitch 1, on the right
+  [ox,oy]=bound();frame=0;paint();
+}
+function glide(tx,ty){
+  cancelAnimationFrame(anim);if(Math.abs(tx-ox)+Math.abs(ty-oy)<.5||calm.matches){ox=tx;oy=ty;return draw()}
+  const x=ox,y=oy,t0=performance.now();
+  const f=t=>{const p=clamp((t-t0)/200,0,1),e=1-(1-p)**3;ox=x+(tx-x)*e;oy=y+(ty-y)*e;draw();if(p<1)anim=requestAnimationFrame(f)};
+  anim=requestAnimationFrame(f);
 }
 function center(){
-  const y=rows[Math.min(s.pos,N)].getBoundingClientRect().top-view.getBoundingClientRect().top;
-  if(y<40||y>view.clientHeight-60)view.scrollTop+=y-view.clientHeight*.55;
+  if(!started)return;
+  const y=yOf(clamp(at(),0,N-1))-oy,a=[ox,oy];
+  if(y<30||y>areaH()-50)oy+=y-areaH()*.55;
+  const t=bound();[ox,oy]=a;glide(...t);
 }
+const saveZoom=()=>{try{localStorage.setItem(ZK,zoom)}catch{}};
+function zoomAt(z,x,y){cancelAnimationFrame(anim);const p=under(x,y);setZoom(z);place(...p,x,y);[ox,oy]=bound();draw();saveZoom()}
+const step=k=>{const y=(yOf(at())+yOf(at()+1))/2-oy;zoomAt(zoom*k,GUT+areaW()/2,y>0&&y<areaH()?y:areaH()/2)};
+zin.onclick=()=>step(1.3);zout.onclick=()=>step(1/1.3);
+
+// Touch and mouse: one finger drags, a tap picks a row, two fingers zoom around the point between them
+const pts=new Map();let grip=null,tap=null,vel=null;
+const local=e=>{const b=cv.getBoundingClientRect();return{x:e.clientX-b.left,y:e.clientY-b.top}};
+function regrip(){
+  const p=[...pts.values()];
+  if(p.length>1){const[a,b]=p,x=(a.x+b.x)/2,y=(a.y+b.y)/2;grip={d:Math.max(20,Math.hypot(a.x-b.x,a.y-b.y)),z:zoom,p:under(x,y)};tap=null;vel=null}
+  else if(p.length)grip={x:p[0].x,y:p[0].y,ox,oy};
+  else grip=null;
+}
+cv.addEventListener('pointerdown',e=>{
+  if(e.button||pts.size>1)return;
+  cancelAnimationFrame(anim);try{cv.setPointerCapture(e.pointerId)}catch{}
+  const p=local(e);pts.set(e.pointerId,p);if(pts.size===1){tap={...p};vel={x:0,y:0,t:e.timeStamp,...{px:p.x,py:p.y}}}regrip();
+});
+cv.addEventListener('pointermove',e=>{
+  if(!pts.has(e.pointerId))return;
+  const p=local(e);pts.set(e.pointerId,p);
+  if(pts.size>1){
+    const[a,b]=[...pts.values()],x=(a.x+b.x)/2,y=(a.y+b.y)/2;
+    setZoom(grip.z*Math.hypot(a.x-b.x,a.y-b.y)/grip.d);place(...grip.p,x,y);draw();return;
+  }
+  if(tap){if(Math.hypot(p.x-tap.x,p.y-tap.y)<8)return;tap=null;grip={x:p.x,y:p.y,ox,oy}}
+  ox=grip.ox-(p.x-grip.x);oy=grip.oy-(p.y-grip.y);[ox,oy]=bound();draw();
+  if(vel){const dt=Math.max(1,e.timeStamp-vel.t),m=Math.min(1,dt/40);vel={x:vel.x*(1-m)+(p.x-vel.px)/dt*m,y:vel.y*(1-m)+(p.y-vel.py)/dt*m,t:e.timeStamp,px:p.x,py:p.y}}
+});
+function lift(e){
+  if(!pts.delete(e.pointerId))return;
+  if(pts.size){regrip();return}
+  grip=null;saveZoom();
+  if(tap&&e.type==='pointerup'){const v=vOf(tap.y+oy);tap=null;if(v>=0&&v<N)go(N-Math.floor(v));return}
+  tap=null;
+  if(e.type==='pointerup'&&vel&&e.timeStamp-vel.t<60&&Math.hypot(vel.x,vel.y)>.15&&!calm.matches){
+    let{x,y}=vel,t0=performance.now();
+    const f=t=>{const dt=Math.min(40,Math.max(0,t-t0));t0=t;ox-=x*dt;oy-=y*dt;[ox,oy]=bound();x*=.996**dt;y*=.996**dt;draw();if(Math.hypot(x,y)>.02)anim=requestAnimationFrame(f)};
+    anim=requestAnimationFrame(f);
+  }else glide(...bound());
+}
+cv.addEventListener('pointerup',lift);cv.addEventListener('pointercancel',lift);
+for(const n of['touchstart','touchmove'])cv.addEventListener(n,e=>e.preventDefault(),{passive:false}); // keep the phone from scrolling or zooming the page too
+cv.addEventListener('wheel',e=>{
+  e.preventDefault();const p=local(e),m=e.deltaMode===1?16:1;
+  if(e.ctrlKey||e.metaKey)return zoomAt(zoom*Math.exp(-clamp(e.deltaY*m,-25,25)*.01),p.x,p.y);
+  cancelAnimationFrame(anim);ox+=(e.shiftKey&&!e.deltaX?e.deltaY:e.deltaX)*m;oy+=(e.shiftKey&&!e.deltaX?0:e.deltaY)*m;[ox,oy]=bound();draw();
+},{passive:false});
+// Safari on a Mac reports trackpad pinches as gesture events
+let gz=1;
+addEventListener('gesturestart',e=>{e.preventDefault();gz=zoom},{passive:false});
+addEventListener('gesturechange',e=>{e.preventDefault();if(!pts.size){const p=local(e);zoomAt(gz*e.scale,p.x,p.y)}},{passive:false});
+
 function go(p){
   if(p===s.pos||p<1||p>N)return;
   s={pos:p,at:Math.max(Date.now(),s.at+1)};keep();draw();center();
 }
-chart.onclick=e=>{const b=e.target.closest('.r');if(b)go(+b.dataset.r)};
 up.onclick=()=>go(s.pos+1);down.onclick=()=>go(s.pos-1);
 addEventListener('keydown',e=>{const d={ArrowUp:1,ArrowDown:-1}[e.key];if(d){e.preventDefault();go(s.pos+d)}});
 
-size();draw();center();view.scrollLeft=1e6; // knitting starts at stitch 1, on the right
-const ro=new ResizeObserver(()=>{size();draw();center()});ro.observe(view);
-// Keep a copy on the phone so it opens with no internet
-if('serviceWorker' in navigator)navigator.serviceWorker.register('/starchart/sw.js',{scope:'/starchart/'}).catch(()=>{});
+size();
+const ro=new ResizeObserver(()=>size());ro.observe(view);
+matchMedia('(prefers-color-scheme:dark)').addEventListener('change',draw);new MutationObserver(draw).observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});
+// Keep a copy on the phone so it opens with no internet, and reload once when a newer version arrives
+if('serviceWorker' in navigator){
+  if(navigator.serviceWorker.controller)navigator.serviceWorker.addEventListener('controllerchange',()=>location.reload(),{once:true});
+  navigator.serviceWorker.register('/starchart/sw.js',{scope:'/starchart/'}).catch(()=>{});
+}
 }
 </script></body></html>
