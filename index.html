@@ -246,6 +246,13 @@ addEventListener('keydown',e=>{const d={ArrowUp:1,ArrowDown:-1}[e.key];if(d){e.p
 size();
 const ro=new ResizeObserver(()=>size());ro.observe(view);
 matchMedia('(prefers-color-scheme:dark)').addEventListener('change',draw);new MutationObserver(draw).observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});
+// Keep the screen on while the chart is open. The phone drops this when the app is closed or hidden, so ask again on return
+let lock=null;
+async function awake(){
+  if((lock&&!lock.released)||document.visibilityState!=='visible'||!navigator.wakeLock)return;
+  try{lock=await navigator.wakeLock.request('screen')}catch{}
+}
+awake();document.addEventListener('visibilitychange',awake);addEventListener('pointerdown',awake,true);
 // Keep a copy on the phone so it opens with no internet, and reload once when a newer version arrives
 if('serviceWorker' in navigator){
   if(navigator.serviceWorker.controller)navigator.serviceWorker.addEventListener('controllerchange',()=>location.reload(),{once:true});
